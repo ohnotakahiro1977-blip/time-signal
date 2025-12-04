@@ -1,0 +1,196 @@
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>5秒周期＆音色変更シミュレーション (修正版)</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; padding-top: 50px; }
+        button { padding: 10px 20px; font-size: 1.1em; cursor: pointer; border-radius: 6px; margin: 5px; }
+        #startButton { background-color: #007bff; color: white; border: none; }
+        #startButton:hover { background-color: #0056b3; }
+        #stopButton { background-color: #dc3545; color: white; border: none; }
+        #stopButton:hover { background-color: #a71d2a; }
+        .controls { margin-bottom: 20px; padding: 15px; border: 1px solid #ddd; display: inline-block; border-radius: 8px; background-color: #f4f4f4; }
+        .controls label { display: block; margin: 8px 0; font-weight: bold; text-align: left; }
+        .controls input[type="number"] { padding: 5px; width: 80px; margin-left: 10px; border-radius: 4px; border: 1px solid #ccc; }
+        .log-container { margin-top: 30px; padding: 15px; border: 1px solid #ccc; background-color: #f8f8f8; max-width: 450px; margin-left: auto; margin-right: auto; text-align: left; height: 150px; overflow-y: scroll; }
+    </style>
+</head>
+<body>
+
+    <h1>🎵 5秒周期＆音色変更シミュレーション (修正版)</h1>
+    <p>周期的に「3秒後：ピッ」「4秒後：ピッ」「5秒後：ポーン」を繰り返します。</p>
+
+    <div class="controls">
+        <h3>音色設定 (周波数 Hz)</h3>
+        <label>「ピッ」の周波数 (800Hz 推奨): 
+            <input type="number" id="beepFreq" value="800" min="20" max="20000">
+        </label>
+        <label>「ポーン」の周波数 (440Hz 推奨): 
+            <input type="number" id="pongFreq" value="440" min="20" max="20000">
+        </label>
+    </div>
+    
+    <div>
+        <button id="startButton">再生開始</button>
+        <button id="stopButton" disabled>再生停止</button>
+    </div>
+
+    <div class="log-container">
+        <h2>再生ログ</h2>
+        <div id="log"></div>
+    </div>
+
+    <script>
+        let audioContext;
+        let isPlaying = false;
+        const CYCLE_DURATION = 5.0; 
+        let intervalId;
+
+        const startButton = document.getElementById('startButton');
+        const stopButton = document.getElementById('stopButton');
+        const beepFreqInput = document.getElementById('beepFreq');
+        const pongFreqInput = document.getElementById('pongFreq');
+        const logElement = document.getElementById('log');
+
+        /**
+         * 特定の周波数と長さの音を、指定された時刻に再生する関数
+         */
+        function playBeep(frequency, duration, when, soundName) {
+            if (!audioContext || !isPlaying) return;
+            
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+
+            oscillator.type = (soundName === 'ポーン') ? 'sine' : 'square'; 
+            oscillator.frequency.setValueAtTime(frequency, audioContext.currentTime);
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+
+            oscillator.start(when);
+            
+            gainNode.gain.setValueAtTime(1, when); 
+            // 音が途切れないよう、次の音のスケジュール時刻よりもわずかに早く停止を予約
+            gainNode.gain.setValueAtTime(0, when + duration); 
+            oscillator.stop(when + duration + 0.1); 
+
+            // ログの記録
+            const delay = (when - audioContext.currentTime) * 1000;
+            setTimeout(() => {
+                if (isPlaying) {
+                    const logTime = (when * 1000).toFixed(0);
+                    logMessage(`🔊 [${soundName}] ${logTime}ms で ${frequency}Hz の音を再生しました。`);
+                }
+            }, delay);
+        }
+
+        /**
+         * 1周期分の音をスケジュールする
+         */
+        function scheduleSounds(currentCycleStartTime) {
+            if (!isPlaying) return;
+
+            const BEEP_FREQ = parseInt(beepFreqInput.value, 10) || 800;
+            const PONG_FREQ = parseInt(pongFreqInput.value, 10) || 440;
+            const BEEP_DUR = 0.1;
+            const PONG_DUR = 0.3;
+
+            // 1. 3秒後に「ピッ」
+            const time1 = currentCycleStartTime + 3.0;
+            playBeep(BEEP_FREQ, BEEP_DUR, time1, "ピッ");
+
+            // 2. 4秒後に「ピッ」
+            const time2 = currentCycleStartTime + 4.0;
+            playBeep(BEEP_FREQ, BEEP_DUR, time2, "ピッ");
+
+            // 3. 5秒後に「ポーン」 (次の周期の開始時刻に相当)
+            const time3 = currentCycleStartTime + CYCLE_DURATION; 
+            playBeep(PONG_FREQ, PONG_DUR, time3, "ポーン");
+            
+            logMessage(`--- 周期開始 (${(currentCycleStartTime * 1000).toFixed(0)}ms) ---`);
+        }
+
+
+        /**
+         * 再生開始処理
+         */
+        function startSequence() {
+            if (isPlaying) return;
+            
+            // 💡 修正点 1: AudioContextが未作成なら、ここで作成
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+
+            // 💡 修正点 2: ユーザーの操作でContextを確実に 'running' 状態にする
+            if (audioContext.state === 'suspended') {
+                audioContext.resume().then(() => {
+                    logMessage("✅ AudioContextを再開しました。");
+                    initiatePlayback();
+                }).catch(err => {
+                    logMessage(`エラー: AudioContextの再開に失敗しました (${err.message})`);
+                });
+            } else {
+                initiatePlayback();
+            }
+        }
+
+        /**
+         * 実際に再生を開始する処理（Contextの準備ができてから呼ばれる）
+         */
+        function initiatePlayback() {
+            isPlaying = true;
+            startButton.disabled = true;
+            stopButton.disabled = false;
+            logElement.innerHTML = ''; // ログをクリア
+            
+            logMessage(`▶️ 再生開始: 周期は ${CYCLE_DURATION}秒です。`);
+
+            // 初回スケジュール
+            scheduleSounds(audioContext.currentTime);
+
+            // 周期ごとにスケジュールを繰り返す
+            intervalId = setInterval(() => {
+                // 次の周期の開始時刻を計算
+                const nextCycleStartTime = audioContext.currentTime; 
+                scheduleSounds(nextCycleStartTime);
+            }, CYCLE_DURATION * 1000); 
+        }
+
+        /**
+         * 再生停止処理
+         */
+        function stopSequence() {
+            if (!isPlaying) return;
+
+            isPlaying = false;
+            clearInterval(intervalId);
+            
+            // Contextの状態を 'suspended' にして、音が鳴らないようにする
+            if (audioContext && audioContext.state !== 'closed') {
+                 audioContext.suspend();
+            }
+            
+            logMessage("⏹️ 再生を停止しました。");
+            startButton.disabled = false;
+            stopButton.disabled = true;
+        }
+
+        /**
+         * ログメッセージをHTMLに追加する関数
+         */
+        function logMessage(message) {
+            const p = document.createElement('p');
+            p.textContent = `[${new Date().toLocaleTimeString('ja-JP', { hour12: false })}] ${message}`;
+            logElement.prepend(p);
+        }
+
+
+        // ボタンにイベントリスナーを追加
+        startButton.addEventListener('click', startSequence);
+        stopButton.addEventListener('click', stopSequence);
+    </script>
+
+</body>
+</html>
